@@ -161,13 +161,14 @@ def reviewers(pr):
     commenters |= {login(c) for c in nodes(pr["comments"]) if is_human_other(c)}
     commented = sorted(commenters - set(approved) - set(blocked))
 
-    requested, code_owners = [], []
+    requested, code_owners, review_requests = [], [], []
     for rr in nodes(pr["reviewRequests"]):
         who = rr.get("requestedReviewer") or {}
-        name = who.get("login") or (who.get("name") and f"team:{who['name']}")
+        name = who.get("login") or (who.get("name") and f"team:{who['name']}") or "team:(hidden team)"
+        review_requests.append({"name": name, "code_owner": bool(rr.get("asCodeOwner"))})
         if rr.get("asCodeOwner"):
-            code_owners.append(name or "team:(hidden code-owner team)")
-        elif name:
+            code_owners.append(name)
+        else:
             requested.append(name)
 
     return {
@@ -176,6 +177,7 @@ def reviewers(pr):
         "commented": commented,
         "requested": sorted(set(requested) - set(approved) - set(blocked)),
         "code_owners_pending": sorted(set(code_owners)),
+        "review_requests": sorted(review_requests, key=lambda r: (not r["code_owner"], r["name"].lower())),
     }
 
 

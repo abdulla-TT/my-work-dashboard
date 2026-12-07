@@ -37,7 +37,8 @@
   .wait-badge { color:var(--yellow); margin-left:6px; }
   .label { display:inline-block; border-radius:10px; padding:0 7px; font-size:11px; margin:2px 4px 0 0; }
   .green { color:var(--green); } .red { color:var(--red); } .yellow { color:var(--yellow); }
-  .purple { color:var(--purple); } .grey { color:var(--muted); }
+  .purple { color:var(--purple); } .grey { color:var(--muted); } .blue { color:var(--blue); }
+  .code-owner { font-size:10px; padding:0 6px; }
   .msg { font-size:13px; max-width:420px; }
   .msg .who { font-weight:600; }
   .msg .text { color:var(--muted); display:block; margin-top:2px; }
@@ -143,12 +144,18 @@ function reviewCell(pr) {
   const rows = [
     ["red", "Blocked by", r.blocked],
     ["green", "Approved", r.approved],
-    ["yellow", "Code-owner approval needed from", r.code_owners_pending],
     ["yellow", "Commented, not approved", r.commented],
-    ["grey", "Waiting for", r.requested],
   ].filter(([, , names]) => names.length).map(([c, label, names]) =>
     `<div class="who-row"><span class="${c}">${label}:</span> ${names.map(person).join(", ")}</div>`);
-  return `<span class="pill ${cls}">${txt}</span>${approvalLine(pr)}${rows.join("")}`;
+  return `<span class="pill ${cls}">${txt}</span>${approvalLine(pr)}${requestedRow(r)}${rows.join("")}`;
+}
+
+function requestedRow(r) {
+  const reqs = r.review_requests || [];
+  const list = reqs.length
+    ? reqs.map(q => person(q.name) + (q.code_owner ? ` <span class="pill yellow code-owner">code owner</span>` : "")).join(", ")
+    : `<span class="muted">nobody</span>`;
+  return `<div class="who-row"><span class="blue">Review requested from:</span> ${list}</div>`;
 }
 
 function approvalLine(pr) {
