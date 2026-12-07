@@ -1,9 +1,6 @@
 name: Update dashboard
 
 on:
-  schedule:
-    # Off the :00/:30 marks, which GitHub delays or skips most under load.
-    - cron: "7,37 * * * *"
   workflow_dispatch:
   push:
     branches: [main]

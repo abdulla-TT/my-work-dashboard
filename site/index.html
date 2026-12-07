@@ -58,6 +58,7 @@
       <div class="muted" id="generated">Loading…</div>
     </div>
     <div class="controls">
+      <button id="refresh">⟳ Refresh data</button>
       <input id="filter" placeholder="Filter by title or repo…">
       <button id="only-new">Show only new</button>
       <button id="mark-all">Mark all as read</button>
@@ -281,26 +282,52 @@ document.getElementById("mark-all").addEventListener("click", () => {
   render();
 });
 
-fetch("data.json", { cache: "no-store" })
-  .then(r => r.json())
-  .then(d => {
-    d.mentions = (d.mentions || []).map(m => ({ ...m, updated: m.at }));
-    data = d;
-    if (!seen) {
-      // First visit on this browser: treat everything as already read.
-      seen = {};
-      allItems().forEach(i => seen[i.url] = i.updated);
-      saveSeen();
-    }
-    document.getElementById("user").innerHTML =
-      `<a href="https://github.com/${esc(d.user)}" target="_blank">${esc(d.user)}</a>`;
-    document.getElementById("generated").textContent =
-      `Data refreshed ${ago(d.generated)} · updates automatically every 30 minutes`;
-    render();
-  })
-  .catch(err => {
-    document.getElementById("generated").textContent = "Could not load data.json: " + err;
-  });
+const WORKFLOW_URL = "https://github.com/abdulla-TT/my-work-dashboard/actions/workflows/update.yml";
+const POLL_MS = 15000, POLL_LIMIT_MS = 5 * 60000;
+let pollTimer = null;
+
+const status = text => document.getElementById("generated").textContent = text;
+
+function loadData() {
+  return fetch("data.json?t=" + Date.now(), { cache: "no-store" })
+    .then(r => r.json())
+    .then(d => {
+      d.mentions = (d.mentions || []).map(m => ({ ...m, updated: m.at }));
+      data = d;
+      if (!seen) {
+        // First visit on this browser: treat everything as already read.
+        seen = {};
+        allItems().forEach(i => seen[i.url] = i.updated);
+        saveSeen();
+      }
+      document.getElementById("user").innerHTML =
+        `<a href="https://github.com/${esc(d.user)}" target="_blank">${esc(d.user)}</a>`;
+      status(`Data refreshed ${ago(d.generated)}`);
+      render();
+      return d;
+    });
+}
+
+document.getElementById("refresh").addEventListener("click", () => {
+  window.open(WORKFLOW_URL, "_blank");
+  clearInterval(pollTimer);
+  const before = data && data.generated, started = Date.now();
+  status("Click the green “Run workflow” button on GitHub, then wait here (about a minute)…");
+  pollTimer = setInterval(() => {
+    fetch("data.json?t=" + Date.now(), { cache: "no-store" })
+      .then(r => r.json())
+      .then(d => {
+        if (d.generated !== before) { clearInterval(pollTimer); loadData(); }
+        else if (Date.now() - started > POLL_LIMIT_MS) {
+          clearInterval(pollTimer);
+          status(`No new data after 5 minutes. Data refreshed ${ago(before)}. Did the workflow run?`);
+        }
+      })
+      .catch(() => {});
+  }, POLL_MS);
+});
+
+loadData().catch(err => status("Could not load data.json: " + err));
 </script>
 </body>
 </html>
