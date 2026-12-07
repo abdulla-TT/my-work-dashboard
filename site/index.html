@@ -41,6 +41,7 @@
   .msg { font-size:13px; max-width:420px; }
   .msg .who { font-weight:600; }
   .msg .text { color:var(--muted); display:block; margin-top:2px; }
+  .who-row { font-size:13px; margin-top:4px; }
   .empty { padding:20px; text-align:center; color:var(--muted); }
   @media (max-width:800px) { .hide-sm { display:none; } }
 </style>
@@ -59,10 +60,18 @@
     </div>
   </header>
 
+  <h2>Recently tagged <span class="count" id="mention-count">0</span></h2>
+  <table>
+    <thead><tr>
+      <th>Tagged by</th><th>Where</th><th>Message</th><th class="hide-sm">When</th>
+    </tr></thead>
+    <tbody id="mentions"></tbody>
+  </table>
+
   <h2>Pull requests <span class="count" id="pr-count">0</span></h2>
   <table>
     <thead><tr>
-      <th>PR</th><th>CI</th><th>Review</th><th>Latest message</th><th class="hide-sm">Updated</th>
+      <th>PR</th><th>Merge</th><th>Review</th><th class="hide-sm">Updated</th>
     </tr></thead>
     <tbody id="prs"></tbody>
   </table>
@@ -70,14 +79,15 @@
   <h2>Issues <span class="count" id="issue-count">0</span></h2>
   <table>
     <thead><tr>
-      <th>Issue</th><th>Latest message</th><th class="hide-sm">Updated</th>
+      <th>Issue</th><th class="hide-sm">Updated</th>
     </tr></thead>
     <tbody id="issues"></tbody>
   </table>
 
   <p class="muted" style="margin-top:24px;font-size:12px">
     "NEW" means the item changed since you last opened it on this browser.
-    "Waiting on you" means the latest message is from someone else.
+    "Waiting on you" means the latest comment or review is from someone else.
+    "Recently tagged" lists the 10 latest comments where someone else @-mentioned you.
   </p>
 </main>
 
@@ -103,37 +113,38 @@ function saveSeen() { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); }
 
 function markSeen(item) { seen[item.url] = item.updated; saveSeen(); }
 
-function ciPill(state) {
-  const map = { SUCCESS:["green","✓ passing"], FAILURE:["red","✗ failing"], ERROR:["red","✗ error"],
-                PENDING:["yellow","● running"], EXPECTED:["yellow","● expected"] };
-  const [cls, txt] = map[state] || ["grey", "—"];
+const allItems = () => [...data.prs, ...data.issues, ...data.mentions];
+
+function mergePill(pr) {
+  const map = { CONFLICTING:["red","✗ merge conflicts"], MERGEABLE:["green","no conflicts"],
+                UNKNOWN:["grey","checking…"] };
+  const [cls, txt] = map[pr.mergeable] || ["grey", "—"];
   return `<span class="pill ${cls}">${txt}</span>`;
 }
 
-function reviewPill(pr) {
-  if (pr.draft) return `<span class="pill grey">draft</span>`;
+const person = u => u.startsWith("team:")
+  ? esc(u.slice(5))
+  : `<a href="https://github.com/${esc(u)}" target="_blank">${esc(u)}</a>`;
+
+function reviewCell(pr) {
   const map = { APPROVED:["green","approved"], CHANGES_REQUESTED:["red","changes requested"],
                 REVIEW_REQUIRED:["yellow","needs review"] };
-  const [cls, txt] = map[pr.review] || ["grey", "—"];
-  let html = `<span class="pill ${cls}">${txt}</span>`;
-  if (pr.mergeable === "CONFLICTING") html += `<br><span class="pill red" style="margin-top:4px">conflicts</span>`;
-  return html;
+  const [cls, txt] = pr.draft ? ["grey", "draft"] : (map[pr.review] || ["grey", "no review required"]);
+  const r = pr.reviewers;
+  const rows = [
+    ["red", "Blocked by", r.blocked],
+    ["green", "Approved", r.approved],
+    ["yellow", "Commented, not approved", r.commented],
+    ["grey", "Waiting for", r.requested],
+  ].filter(([, , names]) => names.length).map(([c, label, names]) =>
+    `<div class="who-row"><span class="${c}">${label}:</span> ${names.map(person).join(", ")}</div>`);
+  return `<span class="pill ${cls}">${txt}</span>${rows.join("")}`;
 }
 
 function labels(item) {
   return (item.labels || []).map(l =>
     `<span class="label" style="background:#${esc(l.color)}33;color:#${esc(l.color)};border:1px solid #${esc(l.color)}88">${esc(l.name)}</span>`
   ).join("");
-}
-
-function message(item) {
-  const m = item.last;
-  if (!m) return `<span class="muted">No comments yet</span>`;
-  const state = m.review_state && m.review_state !== "COMMENTED"
-    ? ` <span class="muted">(${esc(m.review_state.toLowerCase().replace("_", " "))})</span>` : "";
-  return `<div class="msg"><a class="who" href="${esc(m.url)}" data-url="${esc(item.url)}" target="_blank">${esc(m.author)}</a>${state}
-    <span class="muted">· ${ago(m.at)}</span>
-    ${m.text ? `<span class="text">${esc(m.text)}</span>` : ""}</div>`;
 }
 
 function titleCell(item) {
@@ -152,32 +163,48 @@ function visible(items) {
     (!q || i.title.toLowerCase().includes(q) || i.repo.toLowerCase().includes(q)));
 }
 
+function mentionRow(m) {
+  const stateCls = { OPEN:"green", CLOSED:"purple", MERGED:"purple" }[m.state] || "grey";
+  const fresh = isNew(m) ? `<span class="pill new-badge">NEW</span>` : "";
+  return `<tr class="${isNew(m) ? "new" : ""}">
+    <td>${person(m.by)}${fresh}</td>
+    <td><div class="repo">${esc(m.repo)} ${m.kind} #${m.number}
+          <span class="${stateCls}">· ${esc(m.state.toLowerCase())}</span></div>
+        <a class="title" href="${esc(m.item_url)}" target="_blank">${esc(m.title)}</a></td>
+    <td class="msg"><a href="${esc(m.url)}" data-url="${esc(m.url)}" target="_blank">open comment →</a>
+        <span class="text">${esc(m.text)}</span></td>
+    <td class="hide-sm muted">${ago(m.at)}</td>
+  </tr>`;
+}
+
 function render() {
-  const prs = visible(data.prs), issues = visible(data.issues);
+  const prs = visible(data.prs), issues = visible(data.issues), mentions = visible(data.mentions);
   document.getElementById("pr-count").textContent = prs.length;
   document.getElementById("issue-count").textContent = issues.length;
+  document.getElementById("mention-count").textContent = mentions.length;
+
+  document.getElementById("mentions").innerHTML = mentions.length
+    ? mentions.map(mentionRow).join("") : `<tr><td colspan="4" class="empty">Nothing here</td></tr>`;
 
   document.getElementById("prs").innerHTML = prs.length ? prs.map(pr => `
     <tr class="${isNew(pr) ? "new" : ""}">
       <td>${titleCell(pr)}</td>
-      <td>${ciPill(pr.ci)}</td>
-      <td>${reviewPill(pr)}</td>
-      <td>${message(pr)}</td>
+      <td>${mergePill(pr)}</td>
+      <td>${reviewCell(pr)}</td>
       <td class="hide-sm muted">${ago(pr.updated)}</td>
-    </tr>`).join("") : `<tr><td colspan="5" class="empty">Nothing here</td></tr>`;
+    </tr>`).join("") : `<tr><td colspan="4" class="empty">Nothing here</td></tr>`;
 
   document.getElementById("issues").innerHTML = issues.length ? issues.map(is => `
     <tr class="${isNew(is) ? "new" : ""}">
       <td>${titleCell(is)}</td>
-      <td>${message(is)}</td>
       <td class="hide-sm muted">${ago(is.updated)}</td>
-    </tr>`).join("") : `<tr><td colspan="3" class="empty">Nothing here</td></tr>`;
+    </tr>`).join("") : `<tr><td colspan="2" class="empty">Nothing here</td></tr>`;
 }
 
 document.addEventListener("click", e => {
   const a = e.target.closest("a[data-url]");
   if (!a) return;
-  const item = [...data.prs, ...data.issues].find(i => i.url === a.dataset.url);
+  const item = allItems().find(i => i.url === a.dataset.url);
   if (item) { markSeen(item); setTimeout(render, 0); }
 });
 
@@ -188,7 +215,7 @@ document.getElementById("only-new").addEventListener("click", e => {
   render();
 });
 document.getElementById("mark-all").addEventListener("click", () => {
-  [...data.prs, ...data.issues].forEach(i => seen[i.url] = i.updated);
+  allItems().forEach(i => seen[i.url] = i.updated);
   saveSeen();
   render();
 });
@@ -196,11 +223,12 @@ document.getElementById("mark-all").addEventListener("click", () => {
 fetch("data.json", { cache: "no-store" })
   .then(r => r.json())
   .then(d => {
+    d.mentions = (d.mentions || []).map(m => ({ ...m, updated: m.at }));
     data = d;
     if (!seen) {
       // First visit on this browser: treat everything as already read.
       seen = {};
-      [...d.prs, ...d.issues].forEach(i => seen[i.url] = i.updated);
+      allItems().forEach(i => seen[i.url] = i.updated);
       saveSeen();
     }
     document.getElementById("user").innerHTML =

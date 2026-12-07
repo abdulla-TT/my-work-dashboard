@@ -1,7 +1,8 @@
-"""Fetch open PRs and issues authored by GH_USER and write them as JSON for the dashboard page."""
+"""Fetch open PRs, open issues and recent @-mentions for GH_USER and write them as JSON for the dashboard page."""
 
 import json
 import os
+import re
 import sys
 import urllib.request
 from datetime import datetime, timezone
@@ -9,34 +10,63 @@ from datetime import datetime, timezone
 USER = os.environ.get("GH_USER", "abdulla-TT")
 TOKEN = os.environ["GITHUB_TOKEN"]
 OUT = sys.argv[1] if len(sys.argv) > 1 else "site/data.json"
+MAX_MENTIONS = 10
 
-QUERY = """
-query($prq: String!, $issueq: String!) {
-  prs: search(query: $prq, type: ISSUE, first: 100) {
-    nodes {
-      ... on PullRequest {
+AUTHOR = "author { login __typename }"
+
+QUERY = f"""
+query($prq: String!, $issueq: String!, $mentionq: String!) {{
+  prs: search(query: $prq, type: ISSUE, first: 100) {{
+    nodes {{
+      ... on PullRequest {{
         number title url createdAt updatedAt isDraft reviewDecision mergeable
-        repository { nameWithOwner }
-        labels(first: 10) { nodes { name color } }
-        comments(last: 1) { nodes { author { login __typename } createdAt url bodyText } }
-        reviews(last: 1) { nodes { author { login __typename } createdAt url state bodyText } }
-        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-      }
-    }
-  }
-  issues: search(query: $issueq, type: ISSUE, first: 100) {
-    nodes {
-      ... on Issue {
+        repository {{ nameWithOwner }}
+        labels(first: 10) {{ nodes {{ name color }} }}
+        comments(last: 100) {{ nodes {{ {AUTHOR} createdAt }} }}
+        latestReviews(first: 50) {{ nodes {{ {AUTHOR} state submittedAt }} }}
+        latestOpinionatedReviews(first: 50) {{ nodes {{ {AUTHOR} state submittedAt }} }}
+        reviewRequests(first: 20) {{
+          nodes {{ requestedReviewer {{ ... on User {{ login }} ... on Team {{ name }} }} }}
+        }}
+      }}
+    }}
+  }}
+  issues: search(query: $issueq, type: ISSUE, first: 100) {{
+    nodes {{
+      ... on Issue {{
         number title url createdAt updatedAt
-        repository { nameWithOwner }
-        labels(first: 10) { nodes { name color } }
-        assignees(first: 5) { nodes { login } }
-        comments(last: 1) { nodes { author { login __typename } createdAt url bodyText } }
-      }
-    }
-  }
-}
+        repository {{ nameWithOwner }}
+        labels(first: 10) {{ nodes {{ name color }} }}
+        comments(last: 1) {{ nodes {{ {AUTHOR} createdAt }} }}
+      }}
+    }}
+  }}
+  mentions: search(query: $mentionq, type: ISSUE, first: 30) {{
+    nodes {{
+      ... on Issue {{
+        __typename number title url state
+        repository {{ nameWithOwner }}
+        {AUTHOR} createdAt body bodyText
+        comments(last: 100) {{ nodes {{ {AUTHOR} createdAt url body bodyText }} }}
+      }}
+      ... on PullRequest {{
+        __typename number title url state
+        repository {{ nameWithOwner }}
+        {AUTHOR} createdAt body bodyText
+        comments(last: 100) {{ nodes {{ {AUTHOR} createdAt url body bodyText }} }}
+        reviews(last: 30) {{
+          nodes {{
+            {AUTHOR} createdAt url body bodyText
+            comments(first: 30) {{ nodes {{ {AUTHOR} createdAt url body bodyText }} }}
+          }}
+        }}
+      }}
+    }}
+  }}
+}}
 """
+
+MENTION_RE = re.compile(rf"(?<![\w-])@{re.escape(USER)}(?![\w-])", re.IGNORECASE)
 
 
 def graphql(query, variables):
@@ -48,76 +78,135 @@ def graphql(query, variables):
     with urllib.request.urlopen(req) as resp:
         body = json.load(resp)
     if body.get("errors"):
-        raise RuntimeError(body["errors"])
+        if not body.get("data"):
+            raise RuntimeError(body["errors"])
+        # Partial results, e.g. team reviewers hidden from the Actions token.
+        for err in body["errors"]:
+            print("warning:", err.get("message"), file=sys.stderr)
     return body["data"]
 
 
-def latest_message(*candidates):
-    msgs = [c for c in candidates if c]
-    if not msgs:
-        return None
-    m = max(msgs, key=lambda c: c["createdAt"])
-    text = " ".join(m.get("bodyText", "").split())
-    author = m.get("author") or {}
+def nodes(conn):
+    return [n for n in (conn or {}).get("nodes") or [] if n]
+
+
+def login(node):
+    return (node.get("author") or {}).get("login", "ghost")
+
+
+def is_human_other(node):
+    author = node.get("author") or {}
+    return author.get("__typename") != "Bot" and author.get("login") not in (None, USER)
+
+
+def snippet(text, limit=220):
+    text = " ".join((text or "").split())
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
+def reviewers(pr):
+    opinionated = {login(r): r["state"] for r in nodes(pr["latestOpinionatedReviews"]) if is_human_other(r)}
+    approved = sorted(u for u, s in opinionated.items() if s == "APPROVED")
+    blocked = sorted(u for u, s in opinionated.items() if s == "CHANGES_REQUESTED")
+
+    commenters = {login(r) for r in nodes(pr["latestReviews"]) if is_human_other(r)}
+    commenters |= {login(c) for c in nodes(pr["comments"]) if is_human_other(c)}
+    commented = sorted(commenters - set(approved) - set(blocked))
+
+    requested = []
+    for rr in nodes(pr["reviewRequests"]):
+        who = rr.get("requestedReviewer") or {}
+        name = who.get("login") or (who.get("name") and f"team:{who['name']}")
+        if name:
+            requested.append(name)
+
     return {
-        "author": author.get("login", "ghost"),
-        "is_bot": author.get("__typename") == "Bot",
-        "at": m["createdAt"],
-        "url": m["url"],
-        "text": text[:200] + ("…" if len(text) > 200 else ""),
-        "review_state": m.get("state"),
+        "blocked": blocked,
+        "approved": approved,
+        "commented": commented,
+        "requested": sorted(set(requested) - set(approved) - set(blocked)),
     }
 
 
-def first(conn):
-    nodes = conn["nodes"] if conn else []
-    return nodes[0] if nodes else None
+def last_activity(*conns):
+    items = [n for conn in conns for n in nodes(conn)]
+    if not items:
+        return None
+    n = max(items, key=lambda x: x.get("submittedAt") or x["createdAt"])
+    return {"author": login(n), "is_bot": (n.get("author") or {}).get("__typename") == "Bot"}
+
+
+def mentions_in(item):
+    """Every comment/review/body in item where someone else tagged USER."""
+    where = {
+        "repo": item["repository"]["nameWithOwner"],
+        "number": item["number"],
+        "title": item["title"],
+        "item_url": item["url"],
+        "kind": "PR" if item["__typename"] == "PullRequest" else "Issue",
+        "state": item["state"],
+    }
+    sources = [dict(item, url=item["url"])]
+    sources += nodes(item.get("comments"))
+    for review in nodes(item.get("reviews")):
+        sources.append(review)
+        sources += nodes(review.get("comments"))
+
+    found = []
+    for s in sources:
+        if not is_human_other(s):
+            continue
+        unquoted = "\n".join(l for l in (s.get("body") or "").splitlines() if not l.lstrip().startswith(">"))
+        if MENTION_RE.search(unquoted):
+            found.append(dict(where, by=login(s), at=s["createdAt"], url=s["url"], text=snippet(s.get("bodyText"))))
+    return found
 
 
 def main():
     base = f"author:{USER} is:open archived:false sort:updated-desc"
-    data = graphql(QUERY, {"prq": f"{base} is:pr", "issueq": f"{base} is:issue"})
+    data = graphql(
+        QUERY,
+        {
+            "prq": f"{base} is:pr",
+            "issueq": f"{base} is:issue",
+            "mentionq": f"mentions:{USER} sort:updated-desc",
+        },
+    )
 
     prs = []
-    for n in data["prs"]["nodes"]:
-        if not n:
-            continue
-        commit = first(n["commits"])
-        rollup = commit["commit"]["statusCheckRollup"] if commit else None
+    for n in nodes(data["prs"]):
         prs.append(
             {
                 "repo": n["repository"]["nameWithOwner"],
                 "number": n["number"],
                 "title": n["title"],
                 "url": n["url"],
-                "created": n["createdAt"],
                 "updated": n["updatedAt"],
                 "draft": n["isDraft"],
                 "review": n["reviewDecision"],
                 "mergeable": n["mergeable"],
-                "ci": rollup["state"] if rollup else None,
-                "labels": n["labels"]["nodes"],
-                "last": latest_message(first(n["comments"]), first(n["reviews"])),
+                "labels": nodes(n["labels"]),
+                "reviewers": reviewers(n),
+                "last": last_activity(n["comments"], n["latestReviews"]),
             }
         )
 
     issues = []
-    for n in data["issues"]["nodes"]:
-        if not n:
-            continue
+    for n in nodes(data["issues"]):
         issues.append(
             {
                 "repo": n["repository"]["nameWithOwner"],
                 "number": n["number"],
                 "title": n["title"],
                 "url": n["url"],
-                "created": n["createdAt"],
                 "updated": n["updatedAt"],
-                "labels": n["labels"]["nodes"],
-                "assignees": [a["login"] for a in n["assignees"]["nodes"]],
-                "last": latest_message(first(n["comments"])),
+                "labels": nodes(n["labels"]),
+                "last": last_activity(n["comments"]),
             }
         )
+
+    mentions = [m for n in nodes(data["mentions"]) for m in mentions_in(n)]
+    mentions.sort(key=lambda m: m["at"], reverse=True)
 
     os.makedirs(os.path.dirname(OUT) or ".", exist_ok=True)
     with open(OUT, "w") as f:
@@ -127,11 +216,12 @@ def main():
                 "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "prs": prs,
                 "issues": issues,
+                "mentions": mentions[:MAX_MENTIONS],
             },
             f,
             indent=1,
         )
-    print(f"Wrote {len(prs)} PRs and {len(issues)} issues to {OUT}")
+    print(f"Wrote {len(prs)} PRs, {len(issues)} issues, {min(len(mentions), MAX_MENTIONS)} mentions to {OUT}")
 
 
 if __name__ == "__main__":
