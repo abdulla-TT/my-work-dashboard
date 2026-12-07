@@ -19,14 +19,14 @@ query($prq: String!, $issueq: String!, $mentionq: String!) {{
   prs: search(query: $prq, type: ISSUE, first: 100) {{
     nodes {{
       ... on PullRequest {{
-        number title url createdAt updatedAt isDraft reviewDecision mergeable
+        number title url createdAt updatedAt isDraft reviewDecision mergeable mergeStateStatus baseRefName
         repository {{ nameWithOwner }}
         labels(first: 10) {{ nodes {{ name color }} }}
         comments(last: 100) {{ nodes {{ {AUTHOR} createdAt }} }}
         latestReviews(first: 50) {{ nodes {{ {AUTHOR} state submittedAt }} }}
         latestOpinionatedReviews(first: 50) {{ nodes {{ {AUTHOR} state submittedAt }} }}
         reviewRequests(first: 20) {{
-          nodes {{ requestedReviewer {{ ... on User {{ login }} ... on Team {{ name }} }} }}
+          nodes {{ asCodeOwner requestedReviewer {{ ... on User {{ login }} ... on Team {{ name }} }} }}
         }}
       }}
     }}
@@ -86,6 +86,54 @@ def graphql(query, variables):
     return body["data"]
 
 
+_rules_cache = {}
+
+
+def merge_rules(repo, branch):
+    """Approval requirements from the repo's rulesets for branch (strictest rule wins)."""
+    key = (repo, branch)
+    if key not in _rules_cache:
+        rules = {"required_approvals": 0, "code_owner_review": False}
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/rules/branches/{branch}",
+            headers={"Authorization": f"bearer {TOKEN}", "Accept": "application/vnd.github+json"},
+        )
+        try:
+            with urllib.request.urlopen(req) as resp:
+                for rule in json.load(resp):
+                    if rule.get("type") == "pull_request":
+                        p = rule.get("parameters", {})
+                        rules["required_approvals"] = max(
+                            rules["required_approvals"], p.get("required_approving_review_count", 0)
+                        )
+                        rules["code_owner_review"] |= bool(p.get("require_code_owner_review"))
+        except Exception as e:
+            print(f"warning: could not read rules for {repo}@{branch}: {e}", file=sys.stderr)
+        _rules_cache[key] = rules
+    return _rules_cache[key]
+
+
+def approval_status(pr, revs):
+    rules = merge_rules(pr["repository"]["nameWithOwner"], pr["baseRefName"])
+    missing = []
+    if revs["blocked"]:
+        missing.append("changes requested must be resolved")
+    more = rules["required_approvals"] - len(revs["approved"])
+    if more > 0:
+        missing.append(f"{more} more approval{'s' if more > 1 else ''}")
+    if revs["code_owners_pending"]:
+        missing.append("code-owner approval")
+    elif pr["reviewDecision"] == "REVIEW_REQUIRED" and more <= 0:
+        missing.append("code-owner approval" if rules["code_owner_review"] else "a required approval")
+    return {
+        "ok": pr["reviewDecision"] in ("APPROVED", None) and not missing,
+        "required_approvals": rules["required_approvals"],
+        "code_owner_review": rules["code_owner_review"],
+        "approvals": len(revs["approved"]),
+        "missing": missing,
+    }
+
+
 def nodes(conn):
     return [n for n in (conn or {}).get("nodes") or [] if n]
 
@@ -113,11 +161,13 @@ def reviewers(pr):
     commenters |= {login(c) for c in nodes(pr["comments"]) if is_human_other(c)}
     commented = sorted(commenters - set(approved) - set(blocked))
 
-    requested = []
+    requested, code_owners = [], []
     for rr in nodes(pr["reviewRequests"]):
         who = rr.get("requestedReviewer") or {}
         name = who.get("login") or (who.get("name") and f"team:{who['name']}")
-        if name:
+        if rr.get("asCodeOwner"):
+            code_owners.append(name or "team:(hidden code-owner team)")
+        elif name:
             requested.append(name)
 
     return {
@@ -125,6 +175,7 @@ def reviewers(pr):
         "approved": approved,
         "commented": commented,
         "requested": sorted(set(requested) - set(approved) - set(blocked)),
+        "code_owners_pending": sorted(set(code_owners)),
     }
 
 
@@ -175,6 +226,7 @@ def main():
 
     prs = []
     for n in nodes(data["prs"]):
+        revs = reviewers(n)
         prs.append(
             {
                 "repo": n["repository"]["nameWithOwner"],
@@ -185,8 +237,10 @@ def main():
                 "draft": n["isDraft"],
                 "review": n["reviewDecision"],
                 "mergeable": n["mergeable"],
+                "merge_state": n["mergeStateStatus"],
                 "labels": nodes(n["labels"]),
-                "reviewers": reviewers(n),
+                "reviewers": revs,
+                "approval": approval_status(n, revs),
                 "last": last_activity(n["comments"], n["latestReviews"]),
             }
         )

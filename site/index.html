@@ -44,6 +44,7 @@
   th[data-key] { cursor:pointer; user-select:none; }
   th[data-key]:hover { color:var(--text); }
   th .arrow { margin-left:4px; color:var(--blue); }
+  .approval { font-size:13px; font-weight:600; margin-top:6px; }
   .who-row { font-size:13px; margin-top:4px; }
   .empty { padding:20px; text-align:center; color:var(--muted); }
   @media (max-width:800px) { .hide-sm { display:none; } }
@@ -124,7 +125,9 @@ function mergePill(pr) {
   const map = { CONFLICTING:["red","✗ merge conflicts"], MERGEABLE:["green","no conflicts"],
                 UNKNOWN:["grey","checking…"] };
   const [cls, txt] = map[pr.mergeable] || ["grey", "—"];
-  return `<span class="pill ${cls}">${txt}</span>`;
+  const behind = pr.merge_state === "BEHIND"
+    ? `<div class="who-row yellow">branch is behind base</div>` : "";
+  return `<span class="pill ${cls}">${txt}</span>${behind}`;
 }
 
 const person = u => u.startsWith("team:")
@@ -139,11 +142,22 @@ function reviewCell(pr) {
   const rows = [
     ["red", "Blocked by", r.blocked],
     ["green", "Approved", r.approved],
+    ["yellow", "Code-owner approval needed from", r.code_owners_pending],
     ["yellow", "Commented, not approved", r.commented],
     ["grey", "Waiting for", r.requested],
   ].filter(([, , names]) => names.length).map(([c, label, names]) =>
     `<div class="who-row"><span class="${c}">${label}:</span> ${names.map(person).join(", ")}</div>`);
-  return `<span class="pill ${cls}">${txt}</span>${rows.join("")}`;
+  return `<span class="pill ${cls}">${txt}</span>${approvalLine(pr)}${rows.join("")}`;
+}
+
+function approvalLine(pr) {
+  const a = pr.approval;
+  if (!a) return "";
+  const count = `${a.approvals}/${a.required_approvals} approvals${a.code_owner_review ? " + code owner" : ""}`;
+  return a.ok
+    ? `<div class="approval green">✓ Has all required approvals <span class="muted">(${count})</span></div>`
+    : `<div class="approval red">✗ Not mergeable yet: needs ${esc(a.missing.join(", "))}
+         <span class="muted">(${count})</span></div>`;
 }
 
 function labels(item) {
@@ -191,7 +205,7 @@ const SORT_KEYS = {
   where:   m => `${m.repo.toLowerCase()}#${String(m.number).padStart(8, "0")}`,
   text:    m => (m.text || "").toLowerCase(),
   merge:   pr => MERGE_RANK[pr.mergeable] ?? 3,
-  review:  pr => pr.draft ? 4 : (REVIEW_RANK[pr.review] ?? 3),
+  review:  pr => pr.draft ? 5 : pr.approval?.ok ? 4 : (REVIEW_RANK[pr.review] ?? 3),
 };
 const sortState = {};
 
