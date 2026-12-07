@@ -1,4 +1,4 @@
-"""Fetch open PRs, open issues and recent @-mentions for GH_USER and write them as JSON for the dashboard page."""
+"""Fetch GH_USER's open PRs, open assigned issues and recent @-mentions and write them as JSON for the dashboard page."""
 
 import json
 import os
@@ -214,12 +214,11 @@ def mentions_in(item):
 
 
 def main():
-    base = f"author:{USER} is:open archived:false sort:updated-desc"
     data = graphql(
         QUERY,
         {
-            "prq": f"{base} is:pr",
-            "issueq": f"{base} is:issue",
+            "prq": f"author:{USER} is:pr is:open archived:false sort:updated-desc",
+            "issueq": f"assignee:{USER} is:issue is:open archived:false sort:updated-desc",
             "mentionq": f"mentions:{USER} sort:updated-desc",
         },
     )
