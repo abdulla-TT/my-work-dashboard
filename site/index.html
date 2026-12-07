@@ -309,7 +309,7 @@ function loadData() {
       }
       document.getElementById("user").innerHTML =
         `<a href="https://github.com/${esc(d.user)}" target="_blank">${esc(d.user)}</a>`;
-      status(`Data refreshed ${ago(d.generated)}`);
+      status(`Data refreshed ${ago(d.generated)} · updates automatically every hour (IST :00)`);
       render();
       return d;
     });

@@ -1,6 +1,9 @@
 name: Update dashboard
 
 on:
+  schedule:
+    # Cron runs in UTC; minute 30 UTC is the top of every hour in IST (UTC+5:30).
+    - cron: "30 * * * *"
   workflow_dispatch:
   push:
     branches: [main]
