@@ -41,6 +41,9 @@
   .msg { font-size:13px; max-width:420px; }
   .msg .who { font-weight:600; }
   .msg .text { color:var(--muted); display:block; margin-top:2px; }
+  th[data-key] { cursor:pointer; user-select:none; }
+  th[data-key]:hover { color:var(--text); }
+  th .arrow { margin-left:4px; color:var(--blue); }
   .who-row { font-size:13px; margin-top:4px; }
   .empty { padding:20px; text-align:center; color:var(--muted); }
   @media (max-width:800px) { .hide-sm { display:none; } }
@@ -63,7 +66,8 @@
   <h2>Recently tagged <span class="count" id="mention-count">0</span></h2>
   <table>
     <thead><tr>
-      <th>Tagged by</th><th>Where</th><th>Message</th><th class="hide-sm">When</th>
+      <th data-table="mentions" data-key="by">Tagged by</th><th data-table="mentions" data-key="where">Where</th>
+      <th data-table="mentions" data-key="text">Message</th><th data-table="mentions" data-key="updated" class="hide-sm">When</th>
     </tr></thead>
     <tbody id="mentions"></tbody>
   </table>
@@ -71,7 +75,8 @@
   <h2>Pull requests <span class="count" id="pr-count">0</span></h2>
   <table>
     <thead><tr>
-      <th>PR</th><th>Merge</th><th>Review</th><th class="hide-sm">Updated</th>
+      <th data-table="prs" data-key="title">PR</th><th data-table="prs" data-key="merge">Merge</th>
+      <th data-table="prs" data-key="review">Review</th><th data-table="prs" data-key="updated" class="hide-sm">Updated</th>
     </tr></thead>
     <tbody id="prs"></tbody>
   </table>
@@ -79,7 +84,7 @@
   <h2>Issues <span class="count" id="issue-count">0</span></h2>
   <table>
     <thead><tr>
-      <th>Issue</th><th class="hide-sm">Updated</th>
+      <th data-table="issues" data-key="title">Issue</th><th data-table="issues" data-key="updated" class="hide-sm">Updated</th>
     </tr></thead>
     <tbody id="issues"></tbody>
   </table>
@@ -177,8 +182,50 @@ function mentionRow(m) {
   </tr>`;
 }
 
+const MERGE_RANK = { CONFLICTING:0, UNKNOWN:1, MERGEABLE:2 };
+const REVIEW_RANK = { CHANGES_REQUESTED:0, REVIEW_REQUIRED:1, APPROVED:2 };
+const SORT_KEYS = {
+  title:   i => i.title.toLowerCase(),
+  updated: i => i.updated,
+  by:      m => m.by.toLowerCase(),
+  where:   m => `${m.repo.toLowerCase()}#${String(m.number).padStart(8, "0")}`,
+  text:    m => (m.text || "").toLowerCase(),
+  merge:   pr => MERGE_RANK[pr.mergeable] ?? 3,
+  review:  pr => pr.draft ? 4 : (REVIEW_RANK[pr.review] ?? 3),
+};
+const sortState = {};
+
+function sorted(table, items) {
+  const s = sortState[table];
+  if (!s) return items;
+  const key = SORT_KEYS[s.key];
+  return [...items].sort((a, b) => {
+    const x = key(a), y = key(b);
+    return (x < y ? -1 : x > y ? 1 : 0) * s.dir;
+  });
+}
+
+function updateArrows() {
+  document.querySelectorAll("th[data-key]").forEach(th => {
+    th.querySelector(".arrow")?.remove();
+    const s = sortState[th.dataset.table];
+    if (s && s.key === th.dataset.key)
+      th.insertAdjacentHTML("beforeend", `<span class="arrow">${s.dir > 0 ? "▲" : "▼"}</span>`);
+  });
+}
+
+document.querySelectorAll("th[data-key]").forEach(th => th.addEventListener("click", () => {
+  const { table, key } = th.dataset;
+  const s = sortState[table];
+  sortState[table] = s && s.key === key ? { key, dir: -s.dir } : { key, dir: key === "updated" ? -1 : 1 };
+  render();
+}));
+
 function render() {
-  const prs = visible(data.prs), issues = visible(data.issues), mentions = visible(data.mentions);
+  const prs = sorted("prs", visible(data.prs));
+  const issues = sorted("issues", visible(data.issues));
+  const mentions = sorted("mentions", visible(data.mentions));
+  updateArrows();
   document.getElementById("pr-count").textContent = prs.length;
   document.getElementById("issue-count").textContent = issues.length;
   document.getElementById("mention-count").textContent = mentions.length;
