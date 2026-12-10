@@ -315,40 +315,11 @@ function loadData() {
     });
 }
 
-const TOKEN_KEY = "dashboard-dispatch-token";
-const DISPATCH_URL = "https://api.github.com/repos/abdulla-TT/my-work-dashboard/actions/workflows/update.yml/dispatches";
-
-async function triggerWorkflow() {
-  let token = localStorage.getItem(TOKEN_KEY);
-  if (!token) {
-    token = (prompt(
-      "One-time setup: paste a GitHub fine-grained token for repo abdulla-TT/my-work-dashboard " +
-      "with 'Actions: Read and write' permission. It is stored only in this browser.\n\n" +
-      "Create one at github.com/settings/personal-access-tokens/new\n(Cancel to open the GitHub workflow page instead.)"
-    ) || "").trim();
-    if (!token) return false;
-    localStorage.setItem(TOKEN_KEY, token);
-  }
-  const resp = await fetch(DISPATCH_URL, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
-    body: JSON.stringify({ ref: "main" }),
-  });
-  if (resp.status === 204) return true;
-  if ([401, 403, 404].includes(resp.status)) localStorage.removeItem(TOKEN_KEY);
-  throw new Error(`GitHub returned ${resp.status}; token cleared, click again to enter a new one`);
-}
-
-document.getElementById("refresh").addEventListener("click", async () => {
+document.getElementById("refresh").addEventListener("click", () => {
+  window.open(WORKFLOW_URL, "_blank");
   clearInterval(pollTimer);
   const before = data && data.generated, started = Date.now();
-  try {
-    if (await triggerWorkflow()) status("Refresh started. Waiting for new data (about a minute)…");
-    else { window.open(WORKFLOW_URL, "_blank"); status("Click “Run workflow” on GitHub, then wait here…"); }
-  } catch (err) {
-    status("Could not start refresh: " + err.message);
-    return;
-  }
+  status("Click the green “Run workflow” button on GitHub, then wait here (about a minute)…");
   pollTimer = setInterval(() => {
     fetch("data.json?t=" + Date.now(), { cache: "no-store" })
       .then(r => r.json())
