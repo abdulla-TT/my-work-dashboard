@@ -29,7 +29,7 @@ No AI model is involved at runtime, and no secrets are stored: the workflow uses
 The workflow runs:
 
 1. **Every hour at :45 IST** (cron `15 * * * *`, because cron is in UTC and IST is UTC+5:30). GitHub's scheduler is best-effort, so runs can start late or be skipped.
-2. **On demand**: click **⟳ Refresh data** on the page (opens the workflow page, then click "Run workflow"; the page polls and reloads itself when new data arrives), or run `gh workflow run update.yml`.
+2. **On demand**: click **⟳ Refresh data** on the page. The first time it asks for a GitHub fine-grained token (repo `my-work-dashboard` only, permission **Actions: Read and write**), stored only in that browser's localStorage. After that one click starts the workflow and the page reloads itself when new data arrives. Cancelling the prompt falls back to opening the workflow page. Or run `gh workflow run update.yml`.
 3. **On every push** to `main`.
 
 To change the schedule, edit the `cron` line in `.github/workflows/update.yml`. Scheduled workflows are paused by GitHub after 60 days without repo activity.
